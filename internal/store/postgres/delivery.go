@@ -53,6 +53,24 @@ func (r *DeliveryRepo) ListDue(ctx context.Context, limit int) ([]domain.Deliver
 	return deliveriesToDomain(rows), nil
 }
 
+// ListByMessage returns all deliveries fanned out from a single message.
+func (r *DeliveryRepo) ListByMessage(ctx context.Context, messageID uuid.UUID) ([]domain.Delivery, error) {
+	rows, err := r.q.ListDeliveriesByMessage(ctx, messageID)
+	if err != nil {
+		return nil, wrapErr("list deliveries by message", err)
+	}
+	return deliveriesToDomain(rows), nil
+}
+
+// ListAttempts returns a delivery's immutable attempt audit trail in order.
+func (r *DeliveryRepo) ListAttempts(ctx context.Context, deliveryID uuid.UUID) ([]domain.DeliveryAttempt, error) {
+	rows, err := r.q.ListDeliveryAttempts(ctx, deliveryID)
+	if err != nil {
+		return nil, wrapErr("list delivery attempts", err)
+	}
+	return deliveryAttemptsToDomain(rows), nil
+}
+
 func (r *DeliveryRepo) RecordAttempt(ctx context.Context, a domain.DeliveryAttempt) (domain.DeliveryAttempt, error) {
 	row, err := r.q.CreateDeliveryAttempt(ctx, sqlcgen.CreateDeliveryAttemptParams{
 		DeliveryID: a.DeliveryID,

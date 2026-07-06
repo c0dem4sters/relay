@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,6 +31,14 @@ func (r *MessageRepo) Create(ctx context.Context, m domain.Message) (domain.Mess
 		IdempotencyKey: m.IdempotencyKey,
 	})
 	if err != nil {
+		// A duplicate (tenant_id, idempotency_key) is a race, not a bug: another
+		// concurrent submission of the same key won. Surface it as ErrDuplicate so
+		// the ingest layer can re-fetch and replay. Both errors are wrapped so
+		// errors.Is(err, domain.ErrDuplicate) and errors.As(err, *pgconn.PgError)
+		// keep working.
+		if isUniqueViolation(err) {
+			return domain.Message{}, fmt.Errorf("create message: %w: %w", domain.ErrDuplicate, err)
+		}
 		return domain.Message{}, wrapErr("create message", err)
 	}
 	return messageToDomain(row), nil

@@ -113,3 +113,11 @@ func deliveryAttemptToDomain(a sqlcgen.DeliveryAttempt) domain.DeliveryAttempt {
 		AttemptedAt: a.AttemptedAt,
 	}
 }
+
+func deliveryAttemptsToDomain(rows []sqlcgen.DeliveryAttempt) []domain.DeliveryAttempt {
+	out := make([]domain.DeliveryAttempt, len(rows))
+	for i, a := range rows {
+		out[i] = deliveryAttemptToDomain(a)
+	}
+	return out
+}
