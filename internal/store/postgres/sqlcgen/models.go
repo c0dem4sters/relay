@@ -29,6 +29,7 @@ type Delivery struct {
 	LastError      *string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	ClaimToken     pgtype.UUID
 }
 
 type DeliveryAttempt struct {

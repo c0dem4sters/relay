@@ -64,7 +64,12 @@ CREATE TABLE deliveries (
     last_status_code integer,
     last_error       text,
     created_at       timestamptz NOT NULL DEFAULT now(),
-    updated_at       timestamptz NOT NULL DEFAULT now()
+    updated_at       timestamptz NOT NULL DEFAULT now(),
+    -- Fencing token: rewritten to a fresh uuid every time a worker claims the row
+    -- (see ClaimDueDeliveries). Terminal/retry writes are fenced on it, so a stale
+    -- worker whose lease was reclaimed cannot clobber the row a new worker now owns.
+    -- NULL until first claimed.
+    claim_token      uuid
 );
 CREATE INDEX idx_deliveries_status_next_attempt_at ON deliveries (status, next_attempt_at);
 

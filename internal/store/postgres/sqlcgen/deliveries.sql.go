@@ -9,12 +9,84 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const claimDueDeliveries = `-- name: ClaimDueDeliveries :many
+UPDATE deliveries
+SET status          = 'in_flight',
+    updated_at      = now(),
+    next_attempt_at = now() + make_interval(secs => $1::double precision),
+    -- attempt_count is owned by the claim: it counts *dispatches*, incremented
+    -- here (not at persist time), so a worker that crashes after sending still
+    -- advanced the count and the delivery eventually exhausts instead of looping.
+    attempt_count   = attempt_count + 1,
+    -- gen_random_uuid() is VOLATILE, so a multi-row claim mints a distinct token
+    -- per row. Terminal/retry writes are fenced on this token.
+    claim_token     = gen_random_uuid()
+WHERE id IN (
+    SELECT id
+    FROM deliveries
+    WHERE next_attempt_at <= now()
+      AND status IN ('pending', 'in_flight')
+    ORDER BY next_attempt_at, id
+    FOR UPDATE SKIP LOCKED
+    LIMIT $2
+)
+RETURNING id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at, claim_token
+`
+
+type ClaimDueDeliveriesParams struct {
+	LeaseSeconds float64
+	ClaimLimit   int32
+}
+
+// Atomic worker claim (Task 4): lease up to claim_limit due deliveries in a
+// single statement. The inner SELECT ... FOR UPDATE SKIP LOCKED picks due rows
+// and locks them so no two workers claim the same one; the outer UPDATE flips
+// them to 'in_flight', bumps updated_at, and pushes next_attempt_at out by the
+// lease. Because a due row is one whose next_attempt_at has passed AND whose
+// status is 'pending' OR 'in_flight', a worker that crashes mid-delivery leaves
+// an 'in_flight' row whose lease eventually expires and becomes due again -- so
+// this same query reclaims work abandoned by a dead worker (crash recovery).
+// The whole thing is one statement, hence atomic; RETURNING hands back the
+// claimed rows (with their prior attempt_count) for the caller to attempt.
+func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveriesParams) ([]Delivery, error) {
+	rows, err := q.db.Query(ctx, claimDueDeliveries, arg.LeaseSeconds, arg.ClaimLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Delivery{}
+	for rows.Next() {
+		var i Delivery
+		if err := rows.Scan(
+			&i.ID,
+			&i.MessageID,
+			&i.EndpointID,
+			&i.Status,
+			&i.AttemptCount,
+			&i.NextAttemptAt,
+			&i.LastStatusCode,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ClaimToken,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const createDelivery = `-- name: CreateDelivery :one
 INSERT INTO deliveries (message_id, endpoint_id)
 VALUES ($1, $2)
-RETURNING id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at
+RETURNING id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at, claim_token
 `
 
 type CreateDeliveryParams struct {
@@ -38,6 +110,7 @@ func (q *Queries) CreateDelivery(ctx context.Context, arg CreateDeliveryParams) 
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ClaimToken,
 	)
 	return i, err
 }
@@ -78,7 +151,7 @@ func (q *Queries) CreateDeliveryAttempt(ctx context.Context, arg CreateDeliveryA
 }
 
 const getDelivery = `-- name: GetDelivery :one
-SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at
+SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at, claim_token
 FROM deliveries
 WHERE id = $1
 `
@@ -97,12 +170,55 @@ func (q *Queries) GetDelivery(ctx context.Context, id uuid.UUID) (Delivery, erro
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ClaimToken,
+	)
+	return i, err
+}
+
+const getDeliveryDispatch = `-- name: GetDeliveryDispatch :one
+SELECT
+    e.url                      AS endpoint_url,
+    e.secret                   AS endpoint_secret,
+    e.is_active                AS endpoint_is_active,
+    (e.deleted_at IS NOT NULL)::boolean AS endpoint_deleted,
+    m.event_type               AS event_type,
+    m.payload                  AS payload
+FROM deliveries d
+JOIN endpoints e ON e.id = d.endpoint_id
+JOIN messages  m ON m.id = d.message_id
+WHERE d.id = $1
+`
+
+type GetDeliveryDispatchRow struct {
+	EndpointUrl      string
+	EndpointSecret   string
+	EndpointIsActive bool
+	EndpointDeleted  bool
+	EventType        string
+	Payload          []byte
+}
+
+// Everything a worker needs to attempt one claimed delivery, gathered in a single
+// row: the target endpoint (url/secret and whether it is active and not
+// soft-deleted) plus the source message's type and payload. The endpoint join is
+// deliberately NOT filtered on deleted_at -- the worker must SEE a soft-deleted
+// endpoint so it can refuse to deliver to it, rather than the row vanishing.
+func (q *Queries) GetDeliveryDispatch(ctx context.Context, deliveryID uuid.UUID) (GetDeliveryDispatchRow, error) {
+	row := q.db.QueryRow(ctx, getDeliveryDispatch, deliveryID)
+	var i GetDeliveryDispatchRow
+	err := row.Scan(
+		&i.EndpointUrl,
+		&i.EndpointSecret,
+		&i.EndpointIsActive,
+		&i.EndpointDeleted,
+		&i.EventType,
+		&i.Payload,
 	)
 	return i, err
 }
 
 const listDeliveriesByMessage = `-- name: ListDeliveriesByMessage :many
-SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at
+SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at, claim_token
 FROM deliveries
 WHERE message_id = $1
 ORDER BY created_at, id
@@ -130,6 +246,7 @@ func (q *Queries) ListDeliveriesByMessage(ctx context.Context, messageID uuid.UU
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ClaimToken,
 		); err != nil {
 			return nil, err
 		}
@@ -179,7 +296,7 @@ func (q *Queries) ListDeliveryAttempts(ctx context.Context, deliveryID uuid.UUID
 }
 
 const listDueDeliveries = `-- name: ListDueDeliveries :many
-SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at
+SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at, claim_token
 FROM deliveries
 WHERE status = 'pending'
   AND next_attempt_at <= now()
@@ -213,6 +330,7 @@ func (q *Queries) ListDueDeliveries(ctx context.Context, limit int32) ([]Deliver
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ClaimToken,
 		); err != nil {
 			return nil, err
 		}
@@ -222,4 +340,104 @@ func (q *Queries) ListDueDeliveries(ctx context.Context, limit int32) ([]Deliver
 		return nil, err
 	}
 	return items, nil
+}
+
+const markDeliveryExhausted = `-- name: MarkDeliveryExhausted :execrows
+UPDATE deliveries
+SET status           = 'exhausted',
+    last_status_code = $1,
+    last_error       = $2,
+    updated_at       = now()
+WHERE id = $3
+  AND claim_token = $4
+`
+
+type MarkDeliveryExhaustedParams struct {
+	StatusCode *int32
+	Error      *string
+	ID         uuid.UUID
+	ClaimToken pgtype.UUID
+}
+
+// Terminal failure (dead-letter in v0.1): retry budget spent, or the endpoint is
+// inactive/soft-deleted so no attempt is made. Fenced on claim_token; attempt_count
+// untouched (owned by the claim). Records the last result and bumps updated_at.
+func (q *Queries) MarkDeliveryExhausted(ctx context.Context, arg MarkDeliveryExhaustedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDeliveryExhausted,
+		arg.StatusCode,
+		arg.Error,
+		arg.ID,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markDeliverySucceeded = `-- name: MarkDeliverySucceeded :execrows
+UPDATE deliveries
+SET status           = 'success',
+    last_status_code = $1,
+    last_error       = NULL,
+    updated_at       = now()
+WHERE id = $2
+  AND claim_token = $3
+`
+
+type MarkDeliverySucceededParams struct {
+	StatusCode *int32
+	ID         uuid.UUID
+	ClaimToken pgtype.UUID
+}
+
+// Terminal success. Fenced on claim_token: the write only lands if this worker
+// still holds the claim it was handed. If another worker reclaimed the row (and
+// re-tokened it), 0 rows are affected and the caller drops the write. attempt_count
+// is NOT touched here -- it is owned by the claim. updated_at is bumped explicitly
+// (no ON UPDATE trigger exists on this table).
+func (q *Queries) MarkDeliverySucceeded(ctx context.Context, arg MarkDeliverySucceededParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDeliverySucceeded, arg.StatusCode, arg.ID, arg.ClaimToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const rescheduleDelivery = `-- name: RescheduleDelivery :execrows
+UPDATE deliveries
+SET status           = 'pending',
+    next_attempt_at  = now() + make_interval(secs => $1::double precision),
+    last_status_code = $2,
+    last_error       = $3,
+    updated_at       = now()
+WHERE id = $4
+  AND claim_token = $5
+`
+
+type RescheduleDeliveryParams struct {
+	BackoffSeconds float64
+	StatusCode     *int32
+	Error          *string
+	ID             uuid.UUID
+	ClaimToken     pgtype.UUID
+}
+
+// Transient failure with retry budget left: back to 'pending', push
+// next_attempt_at out by the caller-computed backoff (via the DB clock so it
+// lines up with the claim query's now() comparison), and record the last result.
+// Fenced on claim_token; attempt_count untouched (owned by the claim). updated_at
+// is bumped explicitly.
+func (q *Queries) RescheduleDelivery(ctx context.Context, arg RescheduleDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rescheduleDelivery,
+		arg.BackoffSeconds,
+		arg.StatusCode,
+		arg.Error,
+		arg.ID,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
