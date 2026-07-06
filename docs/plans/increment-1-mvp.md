@@ -21,6 +21,11 @@ Package split decided up front so the v0.2 broker split is seamless: `internal/d
 - **Task 4 — transactional claim of due deliveries.** `ListDueDeliveries` (`FOR UPDATE SKIP LOCKED`) gives no real mutual exclusion on an autocommit pool. Task 4 must claim-then-mark-`in_flight` in one transaction (ideally a single `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) RETURNING`), or double-dispatch is possible. Run the adversarial pass here. (Task 2 review, Minor 3.)
 - **Task 4 — maintain `deliveries.updated_at`.** No `ON UPDATE` trigger exists; every status/attempt update must set `updated_at = now()` explicitly. (Task 2 review, Nit 5.)
 - **Task 4 — delivery join must skip deleted/inactive endpoints.** Endpoints are soft-deleted (`deleted_at`); the worker must not deliver to a soft-deleted or inactive endpoint.
+- **Task 4 — SSRF guard (MANDATORY, becomes Critical if skipped).** Endpoint URLs are attacker-controlled; the worker's HTTP client must use a custom `DialContext` that resolves the host and refuses to connect to loopback / link-local (`169.254.0.0/16`, incl. cloud metadata `169.254.169.254`) / private / unspecified IPs, and must suppress redirects (`CheckRedirect` → error). A register-time string check cannot stop DNS rebinding, so the control lives at request time. (Task 3 review, IMPORTANT-1.)
+
+## Carry-forward to Increment 2 (outbox / reliability)
+
+- **Atomic message + fan-out (transaction seam).** `ingest.Accept` currently writes the `message` and each `delivery` in separate autocommits; DESIGN §3/§4 require them in ONE transaction. The outbox increment introduces the transaction seam (`Queries.WithTx`) — apply it so message + all deliveries commit atomically. Until then: a crash mid-fan-out can partially deliver, and a concurrent idempotency-loser can under-report its delivery list in the 202. When atomicity lands, add a test asserting each concurrent submitter's response delivery-list is complete. (Task 3 review, IMPORTANT-2.) Task 4's claim-then-mark-`in_flight` needs the same transaction seam, so build it there.
 
 ## Definition of Done (v0.1)
 
