@@ -66,7 +66,7 @@ Hexagonal (ports & adapters) · Repository · Transactional Outbox · Competing 
 
 | Layer | Choice |
 |---|---|
-| Language | Go 1.23 |
+| Language | Go 1.25+ |
 | HTTP | `net/http` + `chi` |
 | Database | PostgreSQL · `pgx` · `sqlc` (type-safe SQL) · `goose` (migrations) |
 | Broker | RabbitMQ (`amqp091-go`) |

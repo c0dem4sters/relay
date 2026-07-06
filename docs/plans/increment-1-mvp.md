@@ -15,6 +15,13 @@ Package split decided up front so the v0.2 broker split is seamless: `internal/d
 5. **Compose + e2e.** Multi-stage Dockerfiles (`api`, `worker`) → distroless; `deploy/compose/docker-compose.yml` (api + worker + postgres); `make up`/`make down`/`make migrate`. End-to-end smoke: compose up → curl create-endpoint + send-event → local stub receives the delivery.
 6. **CI.** `.github/workflows/ci.yml`: `golangci-lint`, `go vet`, `go test ./...` (testcontainers), build images, coverage gate on `internal/` ≥ 75%.
 
+## Review carry-forward (raised in earlier tasks, must be honored later)
+
+- **Task 3 — enforce tenant ownership (IDOR guard).** Repo getters/update/delete key on `id` only. The HTTP layer MUST check the resource's `tenant_id` matches the authenticated tenant, or a tenant can read/mutate another's resources by guessing a UUID. (From Task 2 review, Minor 4.)
+- **Task 4 — transactional claim of due deliveries.** `ListDueDeliveries` (`FOR UPDATE SKIP LOCKED`) gives no real mutual exclusion on an autocommit pool. Task 4 must claim-then-mark-`in_flight` in one transaction (ideally a single `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) RETURNING`), or double-dispatch is possible. Run the adversarial pass here. (Task 2 review, Minor 3.)
+- **Task 4 — maintain `deliveries.updated_at`.** No `ON UPDATE` trigger exists; every status/attempt update must set `updated_at = now()` explicitly. (Task 2 review, Nit 5.)
+- **Task 4 — delivery join must skip deleted/inactive endpoints.** Endpoints are soft-deleted (`deleted_at`); the worker must not deliver to a soft-deleted or inactive endpoint.
+
 ## Definition of Done (v0.1)
 
 `docker compose up` → send an event → it is delivered to a stub, with a retry on transient failure. `make test` green against real Postgres. `go vet` + lint clean. All six tasks committed as small human-style commits on `feat/mvp-core`, then merged to `main`.
