@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -10,12 +11,18 @@ import (
 	"github.com/c0dem4sters/relay/internal/store/postgres/sqlcgen"
 )
 
-// DeliveryRepo is the Postgres-backed domain.DeliveryRepository.
+// DeliveryRepo is the Postgres-backed delivery store. It implements both the
+// api-side DeliveryRepository (CRUD + audit) and the worker-side claim/process
+// ports.
 type DeliveryRepo struct {
 	q *sqlcgen.Queries
 }
 
-var _ domain.DeliveryRepository = (*DeliveryRepo)(nil)
+var (
+	_ domain.DeliveryRepository     = (*DeliveryRepo)(nil)
+	_ domain.DeliveryClaimer        = (*DeliveryRepo)(nil)
+	_ domain.DeliveryProcessorStore = (*DeliveryRepo)(nil)
+)
 
 // NewDeliveryRepo builds a DeliveryRepo over the given pool.
 func NewDeliveryRepo(pool *pgxpool.Pool) *DeliveryRepo {
@@ -51,6 +58,77 @@ func (r *DeliveryRepo) ListDue(ctx context.Context, limit int) ([]domain.Deliver
 		return nil, wrapErr("list due deliveries", err)
 	}
 	return deliveriesToDomain(rows), nil
+}
+
+// ClaimDue atomically claims up to limit due deliveries in a single UPDATE ...
+// FOR UPDATE SKIP LOCKED, leasing each for the given duration. See the domain
+// DeliveryClaimer port and the ClaimDueDeliveries query for the crash-recovery
+// and no-double-dispatch semantics. The lease is passed to the DB as seconds.
+func (r *DeliveryRepo) ClaimDue(ctx context.Context, limit int, lease time.Duration) ([]domain.Delivery, error) {
+	rows, err := r.q.ClaimDueDeliveries(ctx, sqlcgen.ClaimDueDeliveriesParams{
+		LeaseSeconds: lease.Seconds(),
+		ClaimLimit:   int32(limit),
+	})
+	if err != nil {
+		return nil, wrapErr("claim due deliveries", err)
+	}
+	return deliveriesToDomain(rows), nil
+}
+
+// GetDispatch returns the endpoint + message context for a claimed delivery.
+func (r *DeliveryRepo) GetDispatch(ctx context.Context, deliveryID uuid.UUID) (domain.DeliveryDispatch, error) {
+	row, err := r.q.GetDeliveryDispatch(ctx, deliveryID)
+	if err != nil {
+		return domain.DeliveryDispatch{}, wrapErr("get delivery dispatch", err)
+	}
+	return dispatchToDomain(row), nil
+}
+
+// MarkSucceeded records a terminal successful delivery, fenced on claimToken.
+// applied is false when the fence matched 0 rows (this worker's lease was
+// reclaimed); that is not an error.
+func (r *DeliveryRepo) MarkSucceeded(ctx context.Context, id, claimToken uuid.UUID, statusCode int) (bool, error) {
+	code := int32(statusCode)
+	n, err := r.q.MarkDeliverySucceeded(ctx, sqlcgen.MarkDeliverySucceededParams{
+		StatusCode: &code,
+		ID:         id,
+		ClaimToken: uuidToPg(claimToken),
+	})
+	if err != nil {
+		return false, wrapErr("mark delivery succeeded", err)
+	}
+	return n > 0, nil
+}
+
+// Reschedule returns the delivery to 'pending', pushing next_attempt_at out by
+// backoff (computed on the DB clock) for a later retry, fenced on claimToken.
+func (r *DeliveryRepo) Reschedule(ctx context.Context, id, claimToken uuid.UUID, backoff time.Duration, statusCode *int, errMsg *string) (bool, error) {
+	n, err := r.q.RescheduleDelivery(ctx, sqlcgen.RescheduleDeliveryParams{
+		BackoffSeconds: backoff.Seconds(),
+		StatusCode:     intPtrToInt32Ptr(statusCode),
+		Error:          errMsg,
+		ID:             id,
+		ClaimToken:     uuidToPg(claimToken),
+	})
+	if err != nil {
+		return false, wrapErr("reschedule delivery", err)
+	}
+	return n > 0, nil
+}
+
+// MarkExhausted records a terminal failed (dead-letter) delivery, fenced on
+// claimToken.
+func (r *DeliveryRepo) MarkExhausted(ctx context.Context, id, claimToken uuid.UUID, statusCode *int, errMsg *string) (bool, error) {
+	n, err := r.q.MarkDeliveryExhausted(ctx, sqlcgen.MarkDeliveryExhaustedParams{
+		StatusCode: intPtrToInt32Ptr(statusCode),
+		Error:      errMsg,
+		ID:         id,
+		ClaimToken: uuidToPg(claimToken),
+	})
+	if err != nil {
+		return false, wrapErr("mark delivery exhausted", err)
+	}
+	return n > 0, nil
 }
 
 // ListByMessage returns all deliveries fanned out from a single message.

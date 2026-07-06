@@ -3,9 +3,28 @@ package postgres
 import (
 	"encoding/json"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/c0dem4sters/relay/internal/domain"
 	"github.com/c0dem4sters/relay/internal/store/postgres/sqlcgen"
 )
+
+// uuidToPg wraps a domain uuid.UUID as a valid pgtype.UUID for query parameters
+// (the nullable claim_token column emits pgtype.UUID). A zero uuid is still sent
+// as a valid, non-NULL value -- callers pass a real claim token, never Nil.
+func uuidToPg(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: true}
+}
+
+// pgToUUID unwraps a nullable pgtype.UUID into a domain uuid.UUID, mapping SQL
+// NULL (an unclaimed row's claim_token) to uuid.Nil.
+func pgToUUID(p pgtype.UUID) uuid.UUID {
+	if !p.Valid {
+		return uuid.Nil
+	}
+	return uuid.UUID(p.Bytes)
+}
 
 // The mappers below are the whole reason this package exists: they translate the
 // generated sqlcgen row structs (int32, []byte, *int32, plain status string)
@@ -91,6 +110,7 @@ func deliveryToDomain(d sqlcgen.Delivery) domain.Delivery {
 		LastError:      d.LastError,
 		CreatedAt:      d.CreatedAt,
 		UpdatedAt:      d.UpdatedAt,
+		ClaimToken:     pgToUUID(d.ClaimToken),
 	}
 }
 
@@ -100,6 +120,17 @@ func deliveriesToDomain(rows []sqlcgen.Delivery) []domain.Delivery {
 		out[i] = deliveryToDomain(d)
 	}
 	return out
+}
+
+func dispatchToDomain(r sqlcgen.GetDeliveryDispatchRow) domain.DeliveryDispatch {
+	return domain.DeliveryDispatch{
+		EndpointURL:     r.EndpointUrl,
+		EndpointSecret:  r.EndpointSecret,
+		EndpointActive:  r.EndpointIsActive,
+		EndpointDeleted: r.EndpointDeleted,
+		EventType:       r.EventType,
+		Payload:         json.RawMessage(r.Payload),
+	}
 }
 
 func deliveryAttemptToDomain(a sqlcgen.DeliveryAttempt) domain.DeliveryAttempt {

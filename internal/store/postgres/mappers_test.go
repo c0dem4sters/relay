@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/c0dem4sters/relay/internal/domain"
 	"github.com/c0dem4sters/relay/internal/store/postgres/sqlcgen"
@@ -91,6 +92,7 @@ func TestMessageToDomain(t *testing.T) {
 func TestDeliveryToDomain(t *testing.T) {
 	code := int32(500)
 	msg := "boom"
+	token := uuid.New()
 	row := sqlcgen.Delivery{
 		ID:             uuid.New(),
 		MessageID:      uuid.New(),
@@ -102,6 +104,7 @@ func TestDeliveryToDomain(t *testing.T) {
 		LastError:      &msg,
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
+		ClaimToken:     pgtype.UUID{Bytes: token, Valid: true},
 	}
 
 	got := deliveryToDomain(row)
@@ -118,11 +121,50 @@ func TestDeliveryToDomain(t *testing.T) {
 	if got.LastError == nil || *got.LastError != "boom" {
 		t.Errorf("LastError = %v, want *string(boom)", got.LastError)
 	}
+	if got.ClaimToken != token {
+		t.Errorf("ClaimToken = %s, want %s", got.ClaimToken, token)
+	}
 
-	// A fresh delivery has no status code / error yet: both must stay nil.
+	// A fresh delivery has no status code / error / claim token yet: all must map
+	// to nil / uuid.Nil.
 	row.LastStatusCode, row.LastError = nil, nil
+	row.ClaimToken = pgtype.UUID{} // NULL
 	if got := deliveryToDomain(row); got.LastStatusCode != nil || got.LastError != nil {
 		t.Errorf("nil result fields mapped to non-nil: %+v", got)
+	}
+	if got := deliveryToDomain(row); got.ClaimToken != uuid.Nil {
+		t.Errorf("NULL claim_token mapped to %s, want uuid.Nil", got.ClaimToken)
+	}
+}
+
+func TestDispatchToDomain(t *testing.T) {
+	row := sqlcgen.GetDeliveryDispatchRow{
+		EndpointUrl:      "https://x.test/hook",
+		EndpointSecret:   "s3cr3t",
+		EndpointIsActive: true,
+		EndpointDeleted:  false,
+		EventType:        "order.paid",
+		Payload:          []byte(`{"a":1}`),
+	}
+	got := dispatchToDomain(row)
+	if got.EndpointURL != "https://x.test/hook" || got.EndpointSecret != "s3cr3t" {
+		t.Errorf("url/secret mismapped: %+v", got)
+	}
+	if !got.EndpointActive || got.EndpointDeleted {
+		t.Errorf("active/deleted mismapped: %+v", got)
+	}
+	if got.EventType != "order.paid" || string(got.Payload) != `{"a":1}` {
+		t.Errorf("event/payload mismapped: %+v", got)
+	}
+}
+
+func TestUUIDPgRoundtrip(t *testing.T) {
+	id := uuid.New()
+	if got := pgToUUID(uuidToPg(id)); got != id {
+		t.Errorf("roundtrip: got %s, want %s", got, id)
+	}
+	if got := pgToUUID(pgtype.UUID{}); got != uuid.Nil {
+		t.Errorf("NULL pg uuid: got %s, want uuid.Nil", got)
 	}
 }
 
