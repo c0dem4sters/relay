@@ -34,7 +34,7 @@ On new execution layers (broker, dispatcher, concurrency) run an **adversarial p
 
 ## Go conventions
 
-- **Go 1.23.** Standard layout: entrypoints in `cmd/`, everything else under `internal/`.
+- **Go 1.25+.** Standard layout: entrypoints in `cmd/`, everything else under `internal/`. (The floor is 1.25 because `pressly/goose/v3` requires it — see `docs/adr/0001-go-toolchain-version.md`.)
 - **Hexagonal / ports & adapters.** `internal/domain` defines types and interfaces (ports) and imports **no** infrastructure. Adapters (`store/`, `queue/`, `cache/`) implement those ports. Dependency arrows point inward.
 - **Dependency injection by hand** — wire concrete adapters in `main`, no DI framework.
 - **Errors:** wrap with `fmt.Errorf("...: %w", err)`; never `panic` in library code; always propagate `context.Context`.

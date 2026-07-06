@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege by default; the image-publishing job widens this for itself.
+permissions:
+  contents: read
+
+# A newer push to the same ref supersedes an in-flight run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Track the module's declared Go version (go.mod) — see ADR-0001. This is
+      # the single source of truth for the toolchain across the whole pipeline.
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          # Pinned to the exact version the code was linted clean against
+          # locally; v2.x line, compatible with the Go 1.25/1.26 toolchain.
+          version: v2.12.2
+
+      # golangci-lint runs govet-based analyzers, but `go vet ./...` is the
+      # canonical gate the project's Makefile/DoD names, so run it explicitly too.
+      - name: go vet
+        run: go vet ./...
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # ubuntu-latest ships a working Docker daemon, so the testcontainers-based
+      # integration tests (real Postgres) run here just like they do locally.
+      - name: Test (race + coverage)
+        run: go test ./... -race -coverprofile=coverage.out -covermode=atomic
+
+      # Fail the build unless internal/ statement coverage clears 75%
+      # (generated sqlcgen excluded from the denominator). Prints the number.
+      - name: Coverage gate (internal/ >= 75%)
+        run: bash scripts/coverage-gate.sh coverage.out 75
+
+  build-images:
+    name: build-images
+    runs-on: ubuntu-latest
+    # Never build or publish images for a commit that fails lint or tests.
+    needs: [lint, test]
+    # Only this job may publish packages; keep repo contents read-only.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Prove all three images build in CI (runs on every push and PR). Plain
+      # `docker build` uses the runner's default BuildKit builder, which honours
+      # the Dockerfiles' `--mount=type=cache` steps and loads the result into the
+      # local image store so the push step below can find it.
+      - name: Build images
+        run: |
+          set -euxo pipefail
+          SHA="${{ github.sha }}"
+          docker build -f deploy/docker/Dockerfile --build-arg BIN=api \
+            -t "$REGISTRY/relay-api:$SHA"    -t "$REGISTRY/relay-api:latest"    .
+          docker build -f deploy/docker/Dockerfile --build-arg BIN=worker \
+            -t "$REGISTRY/relay-worker:$SHA" -t "$REGISTRY/relay-worker:latest" .
+          docker build -f deploy/docker/Dockerfile.migrate \
+            -t "$REGISTRY/relay-migrate:$SHA" -t "$REGISTRY/relay-migrate:latest" .
+
+      # Publishing is gated to push events on main — PRs (incl. from forks) build
+      # but never authenticate or push.
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push images to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euxo pipefail
+          SHA="${{ github.sha }}"
+          for name in relay-api relay-worker relay-migrate; do
+            docker push "$REGISTRY/$name:$SHA"
+            docker push "$REGISTRY/$name:latest"
+          done

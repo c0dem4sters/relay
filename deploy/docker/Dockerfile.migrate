@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+
+# One-shot migration image: the `goose` CLI (pinned to the version used by the
+# repo, v3.27.2) plus the goose SQL migrations. It runs as a compose service that
+# applies migrations to Postgres BEFORE the api/worker start. Migrations are
+# deliberately NOT run from inside the app binaries.
+#
+# The build context is the repository root (it needs db/migrations).
+
+# --- build stage -------------------------------------------------------------
+FROM golang:1.26.4-bookworm AS build
+
+ENV CGO_ENABLED=0 \
+    GOOS=linux \
+    GOTOOLCHAIN=local
+
+# Build the goose CLI. The no_* build tags drop the cgo-only drivers (sqlite,
+# etc.) so the binary is fully static; the postgres driver we need stays in.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go install -tags='no_sqlite3 no_mysql no_clickhouse no_vertica no_ydb no_libsql no_duckdb no_mssql no_turso' \
+        github.com/pressly/goose/v3/cmd/goose@v3.27.2
+
+# --- runtime stage -----------------------------------------------------------
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+
+COPY --from=build /go/bin/goose /usr/local/bin/goose
+COPY db/migrations /migrations
+
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/goose"]

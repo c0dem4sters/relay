@@ -1,0 +1,127 @@
+# Local end-to-end stack for Relay: postgres -> migrate -> seed -> api + worker,
+# plus a tiny in-network webhook `receiver` so the smoke test can prove a webhook
+# is actually delivered end to end.
+#
+#   make up      # build & start everything, wait until the api is healthy
+#   make smoke   # register endpoint -> send event -> assert delivery success
+#   make down    # stop and delete volumes
+#
+# LOCAL DEVELOPMENT ONLY. This file uses demo credentials, a demo API key, and
+# intentionally relaxes the worker's SSRF guard (see the worker service below).
+# Never use any of it in production.
+
+name: relay
+
+# One place to define the demo DSN; referenced by every service that needs it.
+x-db-url: &db-url "postgres://relay:relay@postgres:5432/relay?sslmode=disable"
+
+services:
+  postgres:
+    image: postgres:17.2-bookworm
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: relay
+      POSTGRES_DB: relay
+    # Real container healthcheck: nothing that needs the DB starts until Postgres
+    # actually accepts connections, not merely when the container process is up.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relay -d relay"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Not published: only in-network services talk to it. Uncomment to debug.
+    # ports: ["5432:5432"]
+
+  # One-shot: apply goose migrations, then exit. api/worker gate on its success.
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.migrate
+    command: ["-dir", "/migrations", "postgres", *db-url, "up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # One-shot: apply the demo seed (a tenant + a demo API-key hash) AFTER
+  # migrations. This is DATA, not schema -- it is applied here via psql, never as
+  # a goose migration. Reuses the postgres image because it ships psql.
+  seed:
+    image: postgres:17.2-bookworm
+    entrypoint: ["psql"]
+    command: ["-v", "ON_ERROR_STOP=1", "-f", "/seed.sql", *db-url]
+    volumes:
+      - ./seed.sql:/seed.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # Local webhook sink the worker delivers to. Published so the host-side smoke
+  # script can verify the delivery was actually received (GET /count, /last).
+  receiver:
+    build:
+      context: ../receiver
+    environment:
+      RECEIVER_ADDR: ":8090"
+    ports:
+      - "8090:8090"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args:
+        BIN: api
+    environment:
+      RELAY_API_ADDR: ":8080"
+      RELAY_DATABASE_URL: *db-url
+      RELAY_LOG_LEVEL: "info"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    # No container HEALTHCHECK: the distroless image has no shell/curl to self-probe.
+    # Readiness is gated host-side by `make up`, which polls GET /healthz. Nothing
+    # depends_on api/worker being healthy, so this is safe.
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args:
+        BIN: worker
+    environment:
+      RELAY_WORKER_ADDR: ":8081"
+      RELAY_DATABASE_URL: *db-url
+      RELAY_LOG_LEVEL: "info"
+      RELAY_WORKER_POLL_INTERVAL: "500ms"   # poll fast so the smoke test is quick
+      # ───────────────────────────────────────────────────────────────────────
+      # DEV / DEMO ONLY. The receiver sits on a private Docker-network IP, which
+      # the production SSRF guard correctly BLOCKS. This flag disables that guard
+      # so the worker can deliver to the receiver locally. NEVER set this in
+      # production -- it re-enables delivery to loopback/private/link-local IPs.
+      # ───────────────────────────────────────────────────────────────────────
+      RELAY_ALLOW_PRIVATE_TARGETS: "true"
+    ports:
+      - "8081:8081"   # worker liveness probe (GET /healthz); handy for debugging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+      receiver:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:
