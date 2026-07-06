@@ -70,7 +70,7 @@ type WorkerConfig struct {
 	// not reclaimed and sent twice.
 	Lease time.Duration
 	// DrainTimeout bounds how long graceful shutdown waits for in-flight
-	// deliveries to finish before their contexts are cancelled.
+	// deliveries to finish before their contexts are canceled.
 	DrainTimeout time.Duration
 	// DeliveryTimeout is the per-request timeout for one outgoing HTTP attempt.
 	DeliveryTimeout time.Duration
@@ -173,7 +173,7 @@ func (c WorkerConfig) Validate() error {
 	// a margin for the terminal DB write to land. A claim of ClaimBatch items is
 	// drained Concurrency-at-a-time, so it takes ceil(ClaimBatch/Concurrency) waves;
 	// the last wave's items sit under their (claim-time) deadline for that long. If
-	// the lease is too short, a wave-N item is deadline-cancelled mid-attempt,
+	// the lease is too short, a wave-N item is deadline-canceled mid-attempt,
 	// reclaimed, and -- because attempt_count counts dispatches -- pushed toward
 	// premature 'exhausted' under sustained load. Reject that at boot. (ClaimBatch
 	// and Concurrency are already validated >= 1 above, so the ceil is safe.)

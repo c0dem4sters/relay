@@ -43,7 +43,7 @@ type fakeProcessor struct {
 	inFlight  atomic.Int64
 	peak      atomic.Int64
 	hold      time.Duration
-	blockCtx  bool // when true, block until the delivery's context is cancelled
+	blockCtx  bool // when true, block until the delivery's context is canceled
 }
 
 func (f *fakeProcessor) Process(ctx context.Context, _ domain.Delivery) error {
@@ -119,7 +119,7 @@ func TestRunLoopBoundsConcurrency(t *testing.T) {
 }
 
 // TestRunLoopDrainsInFlight proves that deliveries already in flight at shutdown
-// are allowed to finish (not dropped or cancelled) within the drain window.
+// are allowed to finish (not dropped or canceled) within the drain window.
 func TestRunLoopDrainsInFlight(t *testing.T) {
 	// batch == concurrency, so all are launched on the first pass and are in flight
 	// when we signal shutdown.
@@ -154,11 +154,11 @@ func TestRunLoopDrainsInFlight(t *testing.T) {
 }
 
 // TestRunLoopDrainTimeoutCancelsInFlight proves that a delivery which ignores
-// shutdown is force-cancelled once the drain deadline passes, so the worker
+// shutdown is force-canceled once the drain deadline passes, so the worker
 // cannot hang forever.
 func TestRunLoopDrainTimeoutCancelsInFlight(t *testing.T) {
 	claimer := &fakeClaimer{batch: makeBatch(2)}
-	proc := &fakeProcessor{blockCtx: true} // finishes only when its ctx is cancelled
+	proc := &fakeProcessor{blockCtx: true} // finishes only when its ctx is canceled
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

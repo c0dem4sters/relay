@@ -30,20 +30,20 @@ type LoopOptions struct {
 	// Concurrency bounds how many deliveries are attempted at once.
 	Concurrency int
 	// DrainTimeout bounds how long shutdown waits for in-flight deliveries before
-	// cancelling their contexts.
+	// canceling their contexts.
 	DrainTimeout time.Duration
 }
 
 // RunLoop drives the worker's poll -> claim -> deliver cycle until ctx is
-// cancelled, then drains: it stops claiming and lets in-flight deliveries finish
-// (up to DrainTimeout, after which their contexts are cancelled). It always
+// canceled, then drains: it stops claiming and lets in-flight deliveries finish
+// (up to DrainTimeout, after which their contexts are canceled). It always
 // returns nil -- transient claim errors are logged, not fatal, because a webhook
 // worker must survive a brief DB blip rather than crash-looping.
 //
 // In-flight deliveries run under a work context detached from ctx (via
 // context.WithoutCancel), so a shutdown signal stops new claims immediately but
 // does not rip the context out from under a delivery that is mid-flight; that
-// context is only cancelled if the drain deadline is exceeded.
+// context is only canceled if the drain deadline is exceeded.
 func RunLoop(ctx context.Context, claimer Claimer, processor DeliveryProcessor, opts LoopOptions, logger *slog.Logger) error {
 	if logger == nil {
 		logger = slog.Default()
@@ -63,7 +63,7 @@ func RunLoop(ctx context.Context, claimer Claimer, processor DeliveryProcessor, 
 
 	// claimAndDispatch claims one batch and launches each delivery under the
 	// concurrency limit. It stops launching (leaving already-claimed rows to be
-	// reclaimed after their lease) the moment ctx is cancelled.
+	// reclaimed after their lease) the moment ctx is canceled.
 	claimAndDispatch := func() {
 		batch, err := claimer.Claim(workCtx)
 		if err != nil {
@@ -138,7 +138,7 @@ loop:
 	case <-drained:
 		logger.Info("delivery loop drained")
 	case <-drainTimer.C:
-		logger.Warn("drain timeout exceeded; cancelling in-flight deliveries")
+		logger.Warn("drain timeout exceeded; canceling in-flight deliveries")
 		cancelWork()
 		<-drained
 	}
