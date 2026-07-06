@@ -96,6 +96,27 @@ type Delivery struct {
 	LastError      *string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// ClaimToken is the fencing token a worker was handed when it claimed this
+	// delivery. It is uuid.Nil for a never-claimed row. Every terminal/retry write
+	// is fenced on it: a worker whose lease was reclaimed (and the row re-tokened)
+	// finds its token stale and its write is dropped, so it cannot clobber the row
+	// a newer worker now owns.
+	ClaimToken uuid.UUID
+}
+
+// DeliveryDispatch is everything a worker needs to attempt one claimed delivery,
+// gathered in a single row: the target endpoint (its URL and signing secret, and
+// whether it is still active and not soft-deleted) plus the source message's
+// event type and payload. EndpointDeleted is true when the endpoint has been
+// soft-deleted; the worker refuses to deliver to a deleted or inactive endpoint.
+// EndpointSecret is unused in v0.1 and reserved for the HMAC signer (increment 3).
+type DeliveryDispatch struct {
+	EndpointURL     string
+	EndpointSecret  string
+	EndpointActive  bool
+	EndpointDeleted bool
+	EventType       string
+	Payload         json.RawMessage
 }
 
 // DeliveryAttempt is one immutable audit record per HTTP attempt against a

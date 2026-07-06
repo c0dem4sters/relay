@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -76,4 +77,52 @@ type DeliveryRepository interface {
 	// order (never nil; empty slice when there are none). Backs the delivery view
 	// (GET /v1/deliveries/{id}).
 	ListAttempts(ctx context.Context, deliveryID uuid.UUID) ([]DeliveryAttempt, error)
+}
+
+// DeliveryClaimer is the worker-side claim port. It is kept separate from the
+// api-side DeliveryRepository (ISP) so only the worker depends on it, and so
+// adding worker methods never widens the interface the HTTP layer is built with.
+type DeliveryClaimer interface {
+	// ClaimDue atomically claims up to limit deliveries that are due, in a single
+	// UPDATE ... FOR UPDATE SKIP LOCKED. For each claimed row it: marks it
+	// 'in_flight', extends NextAttemptAt by lease (the crash-recovery window),
+	// increments AttemptCount (the claim OWNS the count -- it counts dispatches),
+	// and mints a fresh ClaimToken (the fence). It returns the claimed rows with
+	// their already-incremented AttemptCount and new ClaimToken. "Due" includes
+	// 'in_flight' rows whose lease has expired, so this reclaims work abandoned by
+	// a crashed worker (and re-tokening it fences out the crashed worker's late
+	// writes). lease MUST exceed the delivery timeout by a margin, or a slow (not
+	// crashed) delivery can be reclaimed and sent twice.
+	ClaimDue(ctx context.Context, limit int, lease time.Duration) ([]Delivery, error)
+}
+
+// DeliveryProcessorStore is the worker-side port for attempting a claimed
+// delivery and recording its outcome. Separate from DeliveryRepository for the
+// same ISP reason as DeliveryClaimer.
+//
+// The three terminal/retry writes are fenced on the claim token: each returns
+// applied=false (not an error) when it matched 0 rows, meaning this worker's lease
+// was reclaimed by another worker and the write must be dropped -- the reclaimer
+// owns the row now. None of them touch attempt_count; the claim owns it.
+type DeliveryProcessorStore interface {
+	// GetDispatch returns the endpoint + message context needed to attempt the
+	// delivery with the given id, or ErrNotFound. It surfaces soft-deleted and
+	// inactive endpoints (via the returned flags) rather than hiding them, so the
+	// worker can refuse to deliver to them.
+	GetDispatch(ctx context.Context, deliveryID uuid.UUID) (DeliveryDispatch, error)
+	// RecordAttempt appends an immutable attempt audit record and returns it with
+	// the store-assigned ID and AttemptedAt.
+	RecordAttempt(ctx context.Context, a DeliveryAttempt) (DeliveryAttempt, error)
+	// MarkSucceeded moves the delivery to 'success', sets last_status_code, clears
+	// last_error, and bumps updated_at -- but only if claimToken still matches.
+	// applied is false when the fence rejected the write (lease reclaimed).
+	MarkSucceeded(ctx context.Context, id, claimToken uuid.UUID, statusCode int) (applied bool, err error)
+	// Reschedule moves the delivery back to 'pending' for a later retry: pushes
+	// next_attempt_at out by backoff (measured from the DB clock), records the last
+	// status/error, and bumps updated_at -- only if claimToken still matches.
+	Reschedule(ctx context.Context, id, claimToken uuid.UUID, backoff time.Duration, statusCode *int, errMsg *string) (applied bool, err error)
+	// MarkExhausted moves the delivery to the terminal 'exhausted' (dead-letter)
+	// state: records the last status/error and bumps updated_at -- only if
+	// claimToken still matches.
+	MarkExhausted(ctx context.Context, id, claimToken uuid.UUID, statusCode *int, errMsg *string) (applied bool, err error)
 }
