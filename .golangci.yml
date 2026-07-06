@@ -1,0 +1,81 @@
+# golangci-lint configuration for Relay.
+# Schema v2 (golangci-lint >= 2.x). Kept deliberately realistic: the standard
+# high-signal linters plus a few that catch the failure modes this codebase
+# actually cares about (unchecked errors, leaked HTTP bodies, error-wrapping).
+# Generated sqlc code is excluded wholesale; tests are relaxed on the noisiest
+# rules but still vetted for real bugs.
+version: "2"
+
+run:
+  # Give the type-checked linters headroom on CI's cold cache.
+  timeout: 5m
+  # Lint test files too — integration tests are where the real behaviour lives.
+  tests: true
+
+linters:
+  # `standard` = errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose    # HTTP response bodies must be closed (delivery worker, tests)
+    - errorlint    # correct error wrapping / comparison (we rely on %w + errors.Is)
+    - misspell     # typos in comments and strings
+    - revive       # idiomatic-Go style, curated ruleset below
+    - unconvert    # redundant type conversions
+
+  settings:
+    errcheck:
+      # Assigning to blank is a deliberate "I know" — don't flag `_ = f()`.
+      check-blank: false
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment  # micro-optimization; not worth the churn here
+        - shadow          # off-by-default in `go vet`; flags idiomatic `if err := ...; err != nil`
+    misspell:
+      locale: US
+    revive:
+      # A focused, low-noise ruleset: the bug- and idiom-catching rules.
+      # Deliberately NOT the documentation-completeness rules (`exported`,
+      # `package-comments`): this is an internal (unpublished) module whose
+      # behavioural contracts live on the domain ports/interfaces, so demanding a
+      # redundant doc comment on every port-implementing adapter method is noise,
+      # not signal. (`exported`'s stutter check also mis-fires on the deliberate
+      # `DeliveryProcessor` interface name, which cannot be `Processor` — that
+      # concrete type already exists in the same package.)
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: var-declaration
+        - name: var-naming
+
+  exclusions:
+    # Auto-skip files carrying a "// Code generated ... DO NOT EDIT." header.
+    generated: lax
+    # A couple of golangci-lint's built-in false-positive presets.
+    presets:
+      - common-false-positives
+      - std-error-handling
+    # Never lint generated sqlc output — it is a build artifact, not source.
+    paths:
+      - internal/store/postgres/sqlcgen
+    rules:
+      # Tests: relax the rules that fire constantly in table-driven/integration
+      # tests without indicating a real defect. Correctness linters stay on.
+      - path: _test\.go
+        linters:
+          - bodyclose  # test HTTP servers/clients are short-lived by construction
+          - errcheck   # `_ = w.Write(...)`, `defer resp.Body.Close()` noise
+          - revive     # exported-comment / naming rules are for library code
