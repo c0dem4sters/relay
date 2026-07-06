@@ -1,0 +1,23 @@
+# Binaries
+/bin/
+*.exe
+*.out
+
+# Test & coverage
+*.test
+coverage.out
+coverage.html
+
+# Environment
+.env
+.env.local
+*.local
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+
+# Go
+vendor/
