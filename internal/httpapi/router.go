@@ -1,6 +1,6 @@
 // Package httpapi holds the chi router, HTTP handlers, and middleware for the
-// api binary. Business logic lives in inner packages; this layer only adapts
-// HTTP to those ports.
+// api binary. Business logic lives in inner packages (internal/ingest); this
+// layer only adapts HTTP to the domain ports it is injected with.
 package httpapi
 
 import (
@@ -10,18 +10,82 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/c0dem4sters/relay/internal/domain"
+	"github.com/c0dem4sters/relay/internal/ingest"
 )
 
-// NewRouter builds the api HTTP router. In this MVP skeleton it mounts only the
-// liveness probe; event and endpoint routes are added in later tasks.
-func NewRouter(logger *slog.Logger) http.Handler {
+// Deps bundles everything NewRouter needs, expressed as domain ports (plus the
+// ingest service) so the router is wired by hand in main and constructed with
+// fakes or real repositories in tests — no dependency on the store package.
+type Deps struct {
+	Logger     *slog.Logger
+	APIKeys    domain.APIKeyRepository
+	Endpoints  domain.EndpointRepository
+	Messages   domain.MessageRepository
+	Deliveries domain.DeliveryRepository
+	Ingest     *ingest.Service
+}
+
+// server holds the injected dependencies and hangs the handler methods off them.
+type server struct {
+	logger     *slog.Logger
+	apiKeys    domain.APIKeyRepository
+	endpoints  domain.EndpointRepository
+	messages   domain.MessageRepository
+	deliveries domain.DeliveryRepository
+	ingest     *ingest.Service
+}
+
+// NewRouter builds the api HTTP router: a public liveness probe plus the /v1 API
+// surface guarded by the API-key auth middleware.
+func NewRouter(deps Deps) http.Handler {
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &server{
+		logger:     logger,
+		apiKeys:    deps.APIKeys,
+		endpoints:  deps.Endpoints,
+		messages:   deps.Messages,
+		deliveries: deps.Deliveries,
+		ingest:     deps.Ingest,
+	}
+
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(requestLogger(logger))
 
+	// JSON errors for chi's built-in 404/405 so clients get a uniform envelope.
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, codeNotFound, "resource not found")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, "method not allowed")
+	})
+
+	// Public liveness probe: no auth, no dependency checks.
 	r.Get("/healthz", HealthHandler)
+
+	// Everything under /v1 requires a valid API key.
+	r.Route("/v1", func(r chi.Router) {
+		r.Use(s.authMiddleware)
+
+		r.Route("/endpoints", func(r chi.Router) {
+			r.Post("/", s.createEndpoint)
+			r.Get("/", s.listEndpoints)
+			r.Get("/{id}", s.getEndpoint)
+			r.Patch("/{id}", s.patchEndpoint)
+			r.Delete("/{id}", s.deleteEndpoint)
+		})
+
+		r.Post("/events", s.createEvent)
+		r.Get("/events/{id}", s.getEvent)
+		r.Get("/deliveries/{id}", s.getDelivery)
+	})
 
 	return r
 }

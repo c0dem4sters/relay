@@ -40,7 +40,7 @@ func TestHealthHandler(t *testing.T) {
 
 func TestNewRouterServesHealthz(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	srv := httptest.NewServer(NewRouter(logger))
+	srv := httptest.NewServer(NewRouter(Deps{Logger: logger}))
 	defer srv.Close()
 
 	res, err := http.Get(srv.URL + "/healthz")
@@ -68,7 +68,7 @@ func TestNewRouterServesHealthz(t *testing.T) {
 
 func TestNewRouterHealthzRejectsPost(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	srv := httptest.NewServer(NewRouter(logger))
+	srv := httptest.NewServer(NewRouter(Deps{Logger: logger}))
 	defer srv.Close()
 
 	res, err := http.Post(srv.URL+"/healthz", "application/json", nil)
