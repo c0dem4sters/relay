@@ -65,7 +65,15 @@ type DeliveryRepository interface {
 	// passed, oldest first. It is the claim query the dispatcher uses; see the
 	// adapter for the FOR UPDATE SKIP LOCKED / transaction semantics.
 	ListDue(ctx context.Context, limit int) ([]Delivery, error)
+	// ListByMessage returns all deliveries fanned out from the given message,
+	// oldest first (never nil; empty slice when the message has none). Backs the
+	// event status view (GET /v1/events/{id}).
+	ListByMessage(ctx context.Context, messageID uuid.UUID) ([]Delivery, error)
 	// RecordAttempt appends an immutable attempt audit record and returns it with
 	// the store-assigned ID and AttemptedAt.
 	RecordAttempt(ctx context.Context, a DeliveryAttempt) (DeliveryAttempt, error)
+	// ListAttempts returns a delivery's immutable attempt audit trail in attempt
+	// order (never nil; empty slice when there are none). Backs the delivery view
+	// (GET /v1/deliveries/{id}).
+	ListAttempts(ctx context.Context, deliveryID uuid.UUID) ([]DeliveryAttempt, error)
 }

@@ -19,6 +19,12 @@ import (
 // reaching for a driver-specific error, keeping the core free of infra types.
 var ErrNotFound = errors.New("not found")
 
+// ErrDuplicate is the sentinel a repository returns when an insert violates a
+// uniqueness constraint (e.g. a message re-submitted under a tenant's existing
+// idempotency key). It lets callers detect the concurrent-insert race without
+// importing a driver-specific error, keeping the core free of infra types.
+var ErrDuplicate = errors.New("duplicate")
+
 // Tenant is a customer of relay. All other records hang off a tenant.
 type Tenant struct {
 	ID        uuid.UUID
