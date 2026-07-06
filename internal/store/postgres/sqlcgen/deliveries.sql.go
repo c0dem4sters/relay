@@ -101,6 +101,83 @@ func (q *Queries) GetDelivery(ctx context.Context, id uuid.UUID) (Delivery, erro
 	return i, err
 }
 
+const listDeliveriesByMessage = `-- name: ListDeliveriesByMessage :many
+SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at
+FROM deliveries
+WHERE message_id = $1
+ORDER BY created_at, id
+`
+
+// All deliveries fanned out from a single message, oldest first. Backs the event
+// status view (GET /v1/events/{id}).
+func (q *Queries) ListDeliveriesByMessage(ctx context.Context, messageID uuid.UUID) ([]Delivery, error) {
+	rows, err := q.db.Query(ctx, listDeliveriesByMessage, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Delivery{}
+	for rows.Next() {
+		var i Delivery
+		if err := rows.Scan(
+			&i.ID,
+			&i.MessageID,
+			&i.EndpointID,
+			&i.Status,
+			&i.AttemptCount,
+			&i.NextAttemptAt,
+			&i.LastStatusCode,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeliveryAttempts = `-- name: ListDeliveryAttempts :many
+SELECT id, delivery_id, attempt_no, status_code, error, duration_ms, attempted_at
+FROM delivery_attempts
+WHERE delivery_id = $1
+ORDER BY attempt_no, attempted_at, id
+`
+
+// Immutable attempt audit trail for one delivery, in attempt order. Backs the
+// delivery view (GET /v1/deliveries/{id}).
+func (q *Queries) ListDeliveryAttempts(ctx context.Context, deliveryID uuid.UUID) ([]DeliveryAttempt, error) {
+	rows, err := q.db.Query(ctx, listDeliveryAttempts, deliveryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeliveryAttempt{}
+	for rows.Next() {
+		var i DeliveryAttempt
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeliveryID,
+			&i.AttemptNo,
+			&i.StatusCode,
+			&i.Error,
+			&i.DurationMs,
+			&i.AttemptedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueDeliveries = `-- name: ListDueDeliveries :many
 SELECT id, message_id, endpoint_id, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, updated_at
 FROM deliveries
