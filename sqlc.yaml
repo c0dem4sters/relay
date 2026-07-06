@@ -1,0 +1,24 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    schema: "db/migrations"
+    queries: "db/query"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/store/postgres/sqlcgen"
+        sql_package: "pgx/v5"
+        # Nullable columns become Go pointers (*string, *int32) instead of
+        # database/sql-style wrapper structs. Only supported on pgx/v5.
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        # Map Postgres uuid/timestamptz onto the types the domain already uses so
+        # the store adapters map rows with near-direct assignment. Verified that
+        # pgx/v5 scans and encodes both natively (no custom pool registration).
+        overrides:
+          - db_type: "uuid"
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+          - db_type: "timestamptz"
+            go_type: "time.Time"
