@@ -1,0 +1,17 @@
+# Keep the Docker build context small. Only Go source, go.mod/go.sum and
+# db/migrations are needed by the images built from the repo root.
+.git
+.gitignore
+bin/
+*.test
+*.out
+coverage.out
+coverage.html
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+docs/
+deploy/
+README.md
+LICENSE
